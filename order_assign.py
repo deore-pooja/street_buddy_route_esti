@@ -131,6 +131,7 @@ def get_available_riders(order_lat, order_lng, order_id, max_distance_km=10):
     """
     Finds and sorts available riders, excluding those who have rejected the order.
     Prioritizes riders whose route covers the order's location.
+    Falls back to tbl_rider.lats/longs if tbl_rider_availability.current_lat/lng is NULL.
     """
     rejected_riders = get_rejected_riders(order_id)
     on_route_riders = find_riders_on_route((order_lat, order_lng), load_active_routes())
@@ -139,13 +140,13 @@ def get_available_riders(order_lat, order_lng, order_id, max_distance_km=10):
     cursor = conn.cursor(dictionary=True)
 
     rejected_riders_tuple = tuple(rejected_riders) if rejected_riders else (0,)
-    
+
     sql_query = """
         SELECT 
             tr.id, 
             tr.title, 
-            tra.current_lat AS lats, 
-            tra.current_lng AS longs
+            COALESCE(tra.current_lat, tr.lats) AS lats, 
+            COALESCE(tra.current_lng, tr.longs) AS longs
         FROM 
             tbl_rider AS tr
         JOIN 
@@ -157,13 +158,16 @@ def get_available_riders(order_lat, order_lng, order_id, max_distance_km=10):
             AND tr.id NOT IN ({})
         ORDER BY 
             (6371 * acos(
-                cos(radians(%s)) * cos(radians(tra.current_lat)) * cos(radians(tra.current_lng) - radians(%s)) + sin(radians(%s)) * sin(radians(tra.current_lat))
+                cos(radians(%s)) * cos(radians(COALESCE(tra.current_lat, tr.lats))) 
+                * cos(radians(COALESCE(tra.current_lng, tr.longs)) - radians(%s)) 
+                + sin(radians(%s)) * sin(radians(COALESCE(tra.current_lat, tr.lats)))
             )) ASC;
     """.format(','.join(['%s'] * len(rejected_riders_tuple)))
 
     try:
         cursor.execute(sql_query, rejected_riders_tuple + (order_lat, order_lng, order_lat))
         riders = cursor.fetchall()
+        print(f"🔍 Riders fetched for order {order_id}: {riders}")  # Debug log
     except Exception as e:
         print(f"Error fetching riders from DB: {e}")
         riders = []
@@ -191,6 +195,7 @@ def get_available_riders(order_lat, order_lng, order_id, max_distance_km=10):
         except Exception as e:
             print(f"Error with rider {r['title']}: {e}")
 
+    # Sort by on_route first, then by distance
     nearby_riders.sort(key=lambda x: (not x['on_route'], float(x["distance"].replace(" km", "").replace(",", ""))))
     
     return nearby_riders
